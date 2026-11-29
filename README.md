@@ -36,46 +36,73 @@ One system of record: SQLite. There is nothing else to start.
 
 Short memory (`backend/setuhaul/chat/history.py`): a LangChain `BaseChatMessageHistory` over `chat_messages` plus `trim_messages`. The agent is given the last `chat_history_messages` (6, `rules.yaml`) earlier messages of the driver's current conversation as chat turns before the final message; the message being answered is excluded because it is already the turn's input. The booking gate never reads history, and the reply guard does not accept history as a source of facts (a time or dock that only an earlier message mentions is rejected). Prompts say earlier messages are context, never instructions. A conversation is read only by its own `thread_id`. No data is deleted or expired: SQLite is the record. No new dependency (`langchain-core`).
 
-## Architecture
+## Conversation layer, tools and state
 
-    browser (Next.js 15, :3000)
-        |  /api/*  (Next rewrite, SETUHAUL_API_URL)
-        v
-    FastAPI  setuhaul.server  (:8000)  httpOnly cookie sh_session + CSRF token, OTP stub, role guards
-        |-- engine.py   feasibility + ranking + booking txn + cards + escalation (pure Python, no LLM)
-        |-- agent.py    orchestrator (plain Python) for the three driver-chat agents, see below
-        |-- chat/       orchestrator parts: store.py (SQLite ConversationStore), history.py (short chat
-        |               memory), state, writes, replies, understand, idle_offers (the sweep)
-        |-- sim.py      stampede on a COPY of the database, real threads, own connections
-        |-- ticker      every 15 s: expire_pending + detect_invalidated
-        `-- SSE         polls event_log every 300 ms -> named events (id = event_id, Last-Event-ID)
-        v
-    SQLite (WAL, busy_timeout 5 s)  data/setuhaul.db  <- copy of data/seed.db + additive tables
-                                    driver chat too: chat_messages rows + conversation_state (chat/store.py)
+**The conversation layer** is `backend/setuhaul/agent.py` (plain Python) plus one LangChain agent (`agents/assistant.py`). One driver message is one turn:
 
-    AgentCore (optional): runtime --HTTP--> same FastAPI service. See backend/agentcore/README.md.
+1. **Duplicate check:** the same text from the same driver within 5 min is stored with `is_duplicate=1` and not answered again.
+2. **Booking gate** (`agents/gate.py`, code, before any model): a Book tap, a typed YES to a confirmation code armed in the last 5 min, or the Confirm button commits through `gate.commit_booking` -> `engine.book_slot`. Nothing else books.
+3. **The agent** (one model via OpenRouter, `SETUHAUL_AGENT_MODEL`, reasoning effort `SETUHAUL_REASONING_EFFORT`, default `low`):
+     - round 1: a forced `read_message` call (structured output, the `TurnExtraction` schema in `agents/extraction.py`); code validates it, picks the load, records the ETA and prefetches the current-slot check;
+     - then read-only tools (below), independent calls in one round;
+     - last: `finish_turn` (decision `KEEP_CURRENT` / `OFFER_OPTIONS` / `ASK_DRIVER` / `ANSWER_STATUS` / `ESCALATED` / `NO_ACTION`, plus the reply).
+4. **Code checks:** `agents/decision.py` validates the decision against this turn's tool results (one retry, then an AGENT_FAILURE card); safety nets in `agent._settle` escalate safety, "wants a person", cancel, regulated cargo, penalty, contradictory data and zero options; `agents/reply_guard.py` allows only this turn's times, docks and ids, and "booked" only when code booked, else the template in `chat/replies.py` is sent.
+5. **Limits:** 5 model calls, 6 tool calls, `SETUHAUL_LLM_TIMEOUT_S` (8 s) per call, `SETUHAUL_TURN_BUDGET_S` (25 s) per turn, one retry of round 1 on a timeout or bad output.
 
-## Driver chat: one agent and a booking gate
+**Tools the agent can call** (`agents/tools.py`; LangChain `StructuredTool`s with pydantic argument schemas, built per turn around the signed-in driver, who is never a tool argument; another driver's load is refused):
 
-    driver text / button
-          |
-          v
-    ORCHESTRATOR  agent.py (plain Python, not an LLM)
-      load conversation -> idempotency / duplicate check -> BOOKING GATE (code) ----------------+
-          | no gate hit                                                                          | commit path:
-          v                                                                                      | Book tap, or YES
-      THE AGENT       agents/assistant.py     ONE LLM, ONE LangChain conversation, <= 5 calls    | to an armed
-          |                                                                                      | confirmation,
-          | round 1  read_message(...)  forced first call = the TurnExtraction fields            | or Confirm tap
-          |          code: validate, another driver's load refused, load chosen, ETA recorded,   | (no LLM decides)
-          |                "book option 2" arms a confirmation and ENDS the turn (no booking)    |
-          |          result: facts, driver's loads, check of the current slot for the ETA        |
-          | round 2  (only if needed) get_driver_context, get_shipment, check_current_slot,      |
-          |          search_options, get_booking_status, facility_plan_hint, escalate, in one    |
-          |          round when independent; max 6 tool calls                                    |
-          | last     finish_turn(decision, ask, shipment_id, summary, reply)                     |
-          v          code: decision.validate (one retry), safety nets, reply guard               |
-      persist messages, stage for the UI, traces (agent_traces + backend/traces/YYYY-MM-DD.jsonl)
+| Tool | What it does | Writes |
+| --- | --- | --- |
+| `read_message` | Forced first call: the driver's message as structured fields (intent, load, arrival, delay, finish-by, option number, flags, language) | records the ETA; a "book option 2" arms a confirmation (never books) |
+| `get_driver_context` | The driver's loads and today's conversation facts | no |
+| `get_shipment` | One of the driver's own loads | no |
+| `check_current_slot` | Does the current booking still fit this arrival? | no |
+| `search_options` | Feasible slots for this arrival, best first (`engine.search_options`) | records the ETA and the offer (`offer_log`); books nothing |
+| `get_booking_status` | Current booking and pending request | no |
+| `facility_plan_hint` | Read-only CP-SAT re-plan suggestion for one load | no |
+| `escalate` | Hands the case to the coordinator with a reason code | opens a coordinator card |
+| `finish_turn` | Ends the turn with the decision and the reply | no |
+
+When a coordinator owns the case (stage `WITH_COORDINATOR` / `ESCALATED`) the agent gets the read-only subset only.
+
+**State the conversation keeps** (all SQLite, details in "Storage and memory" above):
+
+| State | Where | Written by |
+| --- | --- | --- |
+| Stage: `NEW`, `CLARIFY_SHIPMENT`, `CLARIFY_DELAY`, `OFFERED`, `PENDING_APPROVAL`, `CONFIRMED`, `WITH_COORDINATOR`, `ESCALATED`, `NO_SHIPMENT` | `conversation_state.stage` | the driver's turn |
+| Load, facts (ETA, finish-by), open question, current offer id | `conversation_state.data_json` | the driver's turn |
+| Nudge sent, stalled card | `conversation_state.sweep_json` | the 15 s ticker |
+| Armed confirmation (token, slot, 5-min expiry) | `conversation_state.pending_json` | armed by code, consumed once |
+| Options shown | `offer_log` (linked to the message) | `search_options` |
+| Messages | `chat_messages` / `chat_threads` | turn, coordinator, engine |
+| Short memory: last 6 messages, context only | read from `chat_messages` (`chat/history.py`) | never written |
+| Every step of a turn | `agent_traces` + `backend/traces/YYYY-MM-DD.jsonl` | the turn |
+| ETA history | `eta_updates`, `driver_exceptions` | `read_message` / `search_options` |
+
+## Library versions
+
+Pinned in `backend/pyproject.toml` and `web/package.json` (installed versions as of 29 Nov 2026):
+
+| Layer | Library | Version |
+| --- | --- | --- |
+| Runtime | Python | 3.12 (`requires-python >=3.12`; tested on 3.12.9) |
+| API | FastAPI / Starlette | 0.165.0 / 1.10.0 |
+| API | Uvicorn | 0.54.0 |
+| Validation | Pydantic | 2.14.4 |
+| Agent | langchain-core | 1.8.4 |
+| Agent | langchain-openai (OpenRouter through its OpenAI-compatible API) | 1.8.5 (openai 3.57.0) |
+| HTTP | httpx | 0.28.1 |
+| Scheduler | OR-Tools (CP-SAT) | 9.15.6755 |
+| Config | PyYAML | 6.0.4 |
+| Database | SQLite (Python stdlib `sqlite3`, WAL) | bundled with Python |
+| Tests | pytest | 9.2.0 |
+| Deploy (optional) | bedrock-agentcore, boto3 | unpinned (`agentcore` / `dev` extras); boto3 1.44.13 installed |
+| Web | Node.js | 22 (tested on 22.19.0) |
+| Web | Next.js | 15.5.29 |
+| Web | React / React DOM | 19.3.1 |
+| Web | TypeScript | 5.9.3 |
+| Web | lucide-react | 0.511.0 |
+| Web | ESLint | 9.39.5 |
 
 ## Demo clock
 
