@@ -1,0 +1,33 @@
+[project]
+name = "setuhaul"
+version = "0.1.0"
+description = "SetuHaul Delay Desk: dock-appointment engine, driver chat agent, coordinator API"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.165.0",
+  "uvicorn==0.54.0",
+  "pydantic==2.14.4",
+  "pyyaml==6.0.4",
+  "langchain-core==1.8.4",
+  "langchain-openai==1.8.5",
+  "httpx==0.28.1",
+  "ortools==9.15.6755",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "boto3"]
+agentcore = ["bedrock-agentcore"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["setuhaul", "setuhaul.agents", "setuhaul.chat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+  "live: calls real OpenRouter models; skipped unless OPENROUTER_API_KEY is set (run: pytest -m live)",
+]

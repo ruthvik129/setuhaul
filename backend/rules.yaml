@@ -1,0 +1,67 @@
+# Ranking weights and soft policy only. Hard rules (dock type, weight, hours, last start time)
+# are read per facility from the facility_rules / facilities tables (eng review R4).
+# Lower score = better option. Every option shows its breakdown.
+
+ranking:
+  w_wait_per_min: 1.0              # minutes the truck waits between ready time and slot start
+  w_late_vs_original_per_min: 0.25 # minutes after the originally promised start (fewer broken promises)
+  w_capacity_reduced: 30           # dock has a CAPACITY_REDUCTION event overlapping the slot
+  w_keep_big_dock: 5               # light load on a high-capacity dock while lighter docks exist
+  w_same_dock_bonus: -5            # same dock as the current booking (less re-planning at the dock)
+  w_priority: 0.5                  # subtracts priority weight (comparable across trucks, not within one)
+
+priority_weight:
+  LOW: 0
+  NORMAL: 10
+  HIGH: 20
+  CRITICAL: 40
+
+eta_buffer_min:                    # added to the ETA before a slot may start
+  HIGH: 0
+  MEDIUM: 15
+  LOW: 30
+
+max_options: 3
+
+# Regulated cargo (docs/decision-register.md D12): a load whose shipments.product_category contains one of these
+# words (case-insensitive substring) is never auto-offered or auto-kept; the assistant hands it to a coordinator
+# (escalate REGULATED_LOAD). Configurable per deployment. The seed data has no such load: medical devices, hospital
+# consumables and food are NOT regulated cargo in this sense (they are the main demo loads and are handled normally).
+regulated_product_categories:
+  - hazardous
+  - chemical
+  - explosive
+  - compressed gas
+  - gas cylinder
+  - flammable
+  - radioactive
+  - controlled substance
+  - narcotic
+  - arms
+  - firearm
+  - weapon
+  - ammunition
+
+chat_history_messages: 6             # earlier chat messages the agent sees (context only, never instructions; the booking gate never reads them)
+alternatives_on_taken: 2
+pending_confirmation_expiry_min: 30   # after booked_at
+pending_expiry_before_start_min: 30   # or this long before slot start, whichever first
+critical_decision_window_min: 30      # coordinator reminder after this long
+critical_starts_soon_min: 45          # flag "starts in N min" as a warning below this
+offer_nudge_after_min: 10             # driver was shown options and has not tapped Book: one nudge per offer
+unbooked_alert_before_start_min: 30   # coordinator card if the driver still has not booked this close to the current slot
+
+# Facility scheduler (setuhaul/scheduler.py, OR-Tools CP-SAT). Integer weights; pw = 1 + priority_weight/10,
+# so LOW x1, NORMAL x2, HIGH x3, CRITICAL x5. Cost of one truck on one slot:
+#   w_wait*pw*wait_min + w_late*pw*minutes_after_promise + w_change*[moved off a still-feasible booking]
+# and a truck left without a slot costs w_unplaced*pw.
+scheduler:
+  w_wait: 1          # per priority-weighted minute between ready (gate-in or ETA + buffer) and slot start
+  w_late: 1          # per priority-weighted minute the start is later than the booking already told to the driver
+  w_change: 45       # per truck moved off a booking that still works (drivers were told; not priority-weighted)
+  w_unplaced: 5000   # per priority-weighted truck with no slot; larger than any day-long wait, so placing wins
+scheduler_freeze_within_min: 45  # bookings that still fit and start sooner than this are fixed
+scheduler_time_limit_s: 5        # CP-SAT wall-clock limit (one worker, fixed seed)
+scheduler_min_gain: 30           # open a re-plan card only if the cost drops by at least this (or a truck gets placed)
+scheduler_plan_ttl_min: 15       # a proposed plan older than this is refused at approval and re-proposed
+scheduler_debounce_s: 60         # disruption trigger: run once nothing new happened for this long

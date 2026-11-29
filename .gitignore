@@ -1,0 +1,42 @@
+# SQLite working copies (backend/data/seed.db stays tracked)
+backend/data/setuhaul.db
+backend/data/setuhaul.db-wal
+backend/data/setuhaul.db-shm
+backend/data/sim.db
+backend/data/sim.db-wal
+backend/data/sim.db-shm
+backend/data/*.reset*
+docs
+*.db-wal
+*.db-shm
+
+# agent traces
+backend/traces/
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# web
+node_modules/
+.next/
+web/next-env.d.ts
+
+# deploy build output
+backend/deploy/dist/
+
+# local tool state
+.omc/
+.impeccable/
+.claude/
+
+# misc
+.DS_Store
+.env
+.env.local
+*.egg-info/
+
+# local secrets
+backend/.env

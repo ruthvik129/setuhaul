@@ -1,0 +1,24 @@
+# Amplify Hosting, monorepo: only web/ is built. In the Amplify console set AMPLIFY_MONOREPO_APP_ROOT=web,
+# SETUHAUL_API_URL (the Lambda Function URL, no trailing slash) and SETUHAUL_PROXY_KEY. Next.js reads the last two at
+# build time.
+version: 1
+applications:
+  - appRoot: web
+    frontend:
+      phases:
+        preBuild:
+          commands:
+            - nvm use 22
+            - npm ci
+        build:
+          commands:
+            - env | grep -E '^SETUHAUL_(API_URL|PROXY_KEY)=' >> .env.production
+            - echo "NEXT_PUBLIC_SETUHAUL_LIVE=poll" >> .env.production
+            - npm run build
+      artifacts:
+        baseDirectory: .next
+        files:
+          - "**/*"
+      cache:
+        paths:
+          - node_modules/**/*
