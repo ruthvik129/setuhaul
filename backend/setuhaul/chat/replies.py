@@ -28,7 +28,7 @@ from ..agents.reply_guard import check_reply
 from ..engine import Constraints
 from .state import (CANCELLED_TEXT, NO_SHIPMENT_TEXT, OWNED, SAFETY_TEXT, Conv, Turn, active_loads, add_msg,
                     booking_phrase, clear_offer, conv_facts, conv_load, facility_of, latest_finish, load_list_text,
-                    peek_facts, route_text, slot_text, span)
+                    offer_options, peek_facts, route_text, slot_text, span)
 from .store import store
 from .writes import exception_status, no_slot_text, record_eta
 
@@ -356,7 +356,13 @@ def acknowledge(c: ReplyCtx) -> None:
             draft = "Okay. If none of these work, tap Talk to coordinator, or tell me a different arrival time."
         else:
             draft = "Tap Book on the slot you want, or tell me if your arrival time changes."
-        say(conn, conv, turn, "offer_open", draft)
+        # The offer is still on screen, so a question about it ("compare 1 and 2") may name what it shows.
+        facts = peek_facts(conv, shp["shipment_id"])
+        finish_by, _ = latest_finish(conn, conv, shp)
+        say(conn, conv, turn, "offer_open", draft,
+            extra={"options": options_brief(offer_options(conn, conv)),
+                   "arrival": clock.hhmm(facts["eta"]) if facts.get("eta") else None,
+                   "finish_by": clock.hhmm(finish_by) if finish_by not in (None, "none") else None})
     elif x.intent == "ON_TIME":
         phrase = booking_phrase(shp)
         say(conn, conv, turn, "on_time", f"Thanks. {phrase[0].upper()}{phrase[1:]}.")

@@ -134,6 +134,18 @@ def test_L1_clear_delay_shp1006(booted):
     score(c, "L1 clear delay SHP1006")
 
 
+def test_a_question_about_the_options_on_screen_keeps_the_agents_comparison(booted):
+    c = Chat(booted, "DRV006")
+    report_delay_shp1006(c)
+    no_limit_shp1006(c)
+    one, two = c.offer()["options"][:2]
+    reply = (f"1 is {one['dock_code']} {one['start_hhmm']}, 2 is {two['dock_code']} {two['start_hhmm']}. "
+             f"You arrive 11:20.")
+    c.say("what's the difference between 1 and 2?", x=dict(intent="ASK_OPTIONS"),
+          ex=[finish("NO_ACTION")], reply_with=[reply])
+    assert c.r["stage"] == "OFFERED" and c.last() == reply
+
+
 def test_L2_missing_finish_known_in_db_shp1012(booted):
     c = Chat(booted, "DRV012")
     c.say("Tyre repaired. I can reach 11:10.", x=dict(intent="REPORT_DELAY", arrival_time="11:10",

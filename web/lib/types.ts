@@ -112,8 +112,8 @@ export type Candidate = {
   approvable: boolean;
   not_approvable_reason?: string | null;
   fingerprint: string;
-  minutes_gained?: number;
-  minutes_lost?: number;
+  minutes_gained?: number | null;
+  minutes_lost?: number | null;
 };
 
 export type CardKind =

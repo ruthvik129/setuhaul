@@ -893,13 +893,13 @@ function CardView({ card, selected, open, isNew, busy, locked, paused, refusal, 
                   <span className={s.candTop}>
                     <span className={s.candSlot}>{c.dock_code} {c.start_hhmm}–{c.end_hhmm}</span>
                     <span className={s.candHolder}>{c.holder ? `held by ${c.holder.shipment_id}${c.holder.priority ? ` (${c.holder.priority})` : ""}` : "free"}</span>
-                    {(c.minutes_gained !== undefined || c.minutes_lost !== undefined) && (
+                    {(c.minutes_gained != null || !!c.minutes_lost) && (
                       <span className={s.candDelta}>
-                        {c.minutes_gained !== undefined ? `+${c.minutes_gained} min` : ""}{c.minutes_lost ? ` / -${c.minutes_lost} min` : ""}
+                        {c.minutes_gained != null ? `+${c.minutes_gained} min` : ""}{c.minutes_lost ? `${c.minutes_gained != null ? " / " : ""}-${c.minutes_lost} min` : ""}
                       </span>
                     )}
                   </span>
-                  {!c.approvable && <span className={s.flag} data-warn="y"><CircleAlert size={14} aria-hidden />{c.not_approvable_reason ?? "Cannot be approved"}</span>}
+                  {!c.approvable && !(c.flags ?? []).some((f) => f.text === c.not_approvable_reason) && <span className={s.flag} data-warn="y"><CircleAlert size={14} aria-hidden />{c.not_approvable_reason ?? "Cannot be approved"}</span>}
                   {(c.flags ?? []).map((f) => (
                     <span key={f.text} className={s.flag} data-warn={f.warn ? "y" : undefined}>{f.warn && <CircleAlert size={14} aria-hidden />}{f.text}</span>
                   ))}
